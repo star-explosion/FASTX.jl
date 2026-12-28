@@ -1,0 +1,211 @@
+name: Verify FASTX allocation and output with StringViews 1.3.7
+on:
+  push:
+    branches: ['verify/views-v1-357896f']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {julia: '1.10', os: ubuntu-24.04}
+          - {julia: '1', os: windows-latest}
+    env:
+      JULIA_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 357896f9a5af7de39e0aa166da02b35bef4b91c9
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9
+        with:
+          version: ${{ matrix.julia }}
+      - name: Check revision and extract the two upstream methods
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 357896f9a5af7de39e0aa166da02b35bef4b91c9
+          test "$(git rev-parse HEAD^)" = e784fe72bfd8d80febf30c83ac7b3c8fb964b086
+          git diff --check HEAD^ HEAD
+          git diff --stat HEAD^ HEAD
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          for fmt in ('fasta','fastq'):
+              path=f'src/{fmt}/record.jl'
+              s=subprocess.check_output(['git','show','HEAD^:'+path],text=True)
+              start=s.index('function Record(',s.index('function Base.parse('))
+              code=s[start:s.index('\nend',start)+4]
+              assert 'take!(buf)' in code
+              Path(fmt+'.jl').write_text(code.replace('function Record(', 'function build(',1))
+              print(code)
+          PY
+          julia --project -e 'using Pkg; Pkg.instantiate(); Pkg.pin(PackageSpec(name="StringViews", version=v"1.3.7")); Pkg.status(); using StringViews; @assert pkgversion(StringViews)==v"1.3.7"'
+      - name: Fetch pinned public test records
+        run: |
+          set -euo pipefail
+          curl -fLsS --retry 3 https://raw.githubusercontent.com/biopython/biopython/71bf1fe54ebf86d2d3f283e706024f1c09d6c558/Doc/examples/ls_orchid.fasta -o orchid.fa
+          test "$(stat -c %s orchid.fa)" = 76480
+          for input in reads_1 nanopore; do
+            curl -fLsS --retry 3 "https://raw.githubusercontent.com/shenwei356/seqkit/cbd93cdbf6dc4af28c58a0aeb566092b7b72e400/tests/$input.fq.gz" -o "$input.fq.gz"
+            gzip -dk "$input.fq.gz"
+          done
+          test "$(stat -c %s reads_1.fq.gz)" = 303319
+          test "$(stat -c %s nanopore.fq.gz)" = 1807883
+      - name: Read, trim five bases from the end, reconstruct and write
+        run: |
+          cat > compare.jl <<'JL'
+          using FASTX, Test, Statistics, Random, StringViews
+          @assert pkgversion(StringViews)==v"1.3.7"
+          println("VIEWS ",pkgversion(StringViews))
+          println("ENV ", VERSION, " ", Sys.CPU_NAME, " ", pathof(FASTX))
+          @assert samefile(pathof(FASTX), "src/FASTX.jl")
+          module BeforeA
+              using FASTX.FASTA: Record
+              include("fasta.jl")
+          end
+          module BeforeQ
+              using FASTX.FASTQ: Record
+              include("fastq.jl")
+          end
+          function snapshot(f, args)
+              try
+                  r = f(args...)
+                  return (:ok, String(identifier(r)), String(description(r)), sequence(String, r),
+                          r isa FASTQRecord ? String(quality(r)) : "", sprint(print, r))
+              catch err
+                  return (:error, typeof(err), sprint(showerror,err))
+              end
+          end
+          function verify()
+              rng=MersenneTwister(11)
+              na=nq=ok_a=ok_q=0
+              for d in ("α description", "seq\r", "id", "id description α", "", " x", "A\r\nG", "a\tb", "header ", "a\n>a", "αβ", ">", "x\0"), s in ("","A","acgTN", "AC\nGT","AC\r\nGT","G\r","A>A", ">A\n", "a b","A\n+\n!", "AC\0", "α", "!",repeat("A",8192))
+                  for g in (identity,x->SubString("p"*x,2),Test.GenericString)
+                      a=(g(d),g(s))
+                      orig=snapshot(BeforeA.build,a)
+                      @assert isequal(orig,snapshot(FASTARecord,a)) (a,orig)
+                      na+=1
+                      ok_a+=orig[1]==:ok
+                      for q in (repeat("I",ncodeunits(s)), "","!", "!!\n",repeat(" ",ncodeunits(s)))
+                          b=(a...,g(q))
+                          orig=snapshot(BeforeQ.build,b)
+                          @assert isequal(orig,snapshot(FASTQRecord,b)) (b,orig)
+                          nq+=1
+                          ok_q+=orig[1]==:ok
+                      end
+                  end
+              end
+              @assert ok_a>50 && ok_q>30
+              println("PARITY total/success FASTA ",(na,ok_a)," FASTQ ",(nq,ok_q))
+          end
+          function batch(f::F,args::T,n) where {F,T}
+              total=0
+              for _ in 1:n
+                  total+=seqsize(f(args...))
+              end
+              return total
+          end
+          function bench(label,before::F,after::G,args::T,n) where {F,G,T}
+              @assert snapshot(before,args)==snapshot(after,args)
+              @assert snapshot(after,args)[1]==:ok
+              @assert batch(before,args,n)==batch(after,args,n)
+              a=Float64[]; b=Float64[]
+              for i in 1:12
+                  GC.gc()
+                  if isodd(i)
+                      push!(a, @elapsed batch(before,args,n))
+                      push!(b, @elapsed batch(after,args,n))
+                  else
+                      push!(b, @elapsed batch(after,args,n))
+                      push!(a, @elapsed batch(before,args,n))
+                  end
+              end
+              aa=(@allocated batch(before,args,n))/n
+              ab=(@allocated batch(after,args,n))/n
+              println("RESULT ",label," n=",n," ns ",round.(Int,(median(a)*1e9/n,median(b)*1e9/n))," B ",(aa,ab)," speedup ",round(median(a)/median(b),digits=3)," wins ",sum(b.<a))
+          end
+          verify()
+          for len in (25,150,1000,10000,100000)
+              seq=repeat("ACGTN",len÷5)
+              hdr="read001 extra description"
+              qual=repeat("I",len)
+              n=min(20000,max(50,2000000÷len))
+              bench("FASTA-$len",BeforeA.build,FASTARecord,(hdr,seq),n)
+              bench("FASTQ-$len",BeforeQ.build,FASTQRecord,(hdr,seq,qual),n)
+          end
+          fields(r::FASTARecord,part,::Val{false})=(description(r),sequence(r,part))
+          fields(r::FASTQRecord,part,::Val{false})=(description(r),sequence(r,part),quality(r,part))
+          fields(r::FASTARecord,part,::Val{true})=(String(description(r)),sequence(String,r,part))
+          fields(r::FASTQRecord,part,::Val{true})=(String(description(r)),sequence(String,r,part),quality(String,r,part))
+          function process(input,out,reader::R,writer::W,make::M,mode) where {R,W,M}
+              src=reader(open(input);copy=false)
+              dst=writer(open(out,"w"))
+              n=total=0
+              for r in src
+                  i=1:max(0,seqsize(r)-5)
+                  write(dst,make(fields(r,i,mode)...))
+                  n+=1
+                  total+=seqsize(r)
+              end
+              close(src)
+              close(dst)
+              return (n,total)
+          end
+          function validate(input,out,reader::R) where R
+              src=reader(open(input))
+              dst=reader(open(out))
+              n=0
+              for (r,s) in zip(src,dst)
+                  i=1:max(0,seqsize(r)-5)
+                  @assert description(s)==description(r)
+                  @assert sequence(String,s)==sequence(String,r,i)
+                  if s isa FASTQRecord
+                      @assert quality(String,s)==quality(String,r,i)
+                  end
+                  n+=1
+              end
+              close(src); close(dst)
+              return n
+          end
+          function compare(input,reader::R,writer::W,before::F,after::G,mode) where {R,W,F,G}
+              old()=process(input,"old.out",reader,writer,before,mode)
+              new()=process(input,"new.out",reader,writer,after,mode)
+              n,bases=old()
+              @assert new()==(n,bases) && n>0
+              @assert read("old.out")==read("new.out")
+              @assert validate(input,"new.out",reader)==n
+              alloc1=@allocated old()
+              alloc2=@allocated new()
+              a=Float64[]; b=Float64[]
+              for i in 1:12
+                  GC.gc()
+                  if isodd(i)
+                      push!(a,@elapsed old())
+                      push!(b,@elapsed new())
+                  else
+                      push!(b,@elapsed new())
+                      push!(a,@elapsed old())
+                  end
+                  @assert read("old.out")==read("new.out")
+              end
+              println("RESULT ",input," string=",mode," records ",n," bases ",bases," bytes out ",filesize("new.out")," ms ",round.((median(a)*1e3,median(b)*1e3);digits=4)," allocated bytes ",(alloc1,alloc2)," speedup ",round(median(a)/median(b),digits=3)," wins ",sum(b.<a))
+          end
+          for mode in (Val(false),)
+              compare("orchid.fa",FASTAReader,FASTAWriter,BeforeA.build,FASTARecord,mode)
+              for input in ("reads_1.fq","nanopore.fq")
+                  compare(input,FASTQReader,FASTQWriter,BeforeQ.build,FASTQRecord,mode)
+              end
+          end
+          JL
+          julia --project --startup-file=no compare.jl
+      - name: Run package tests including BioSequences extension
+        if: always()
+        run: julia --project -e 'using Pkg; Pkg.test(; allow_reresolve=false)'
