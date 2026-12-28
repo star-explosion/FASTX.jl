@@ -1,0 +1,130 @@
+name: Compare FASTA and FASTQ string constructors with the upstream implementation
+on:
+  push:
+    branches: ['verify/construct-parts-e784fe7']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        julia: ['1.10','1']
+    env:
+      JULIA_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8489802523744c7c58bdfd42d4f87e7e58dac870
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@4c0cb0fce8556fdb04a90347310e5db8b1f98fb9
+        with:
+          version: ${{ matrix.julia }}
+      - name: Check revision and extract the two upstream methods
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 8489802523744c7c58bdfd42d4f87e7e58dac870
+          test "$(git rev-parse HEAD^)" = e784fe72bfd8d80febf30c83ac7b3c8fb964b086
+          git diff --check HEAD^ HEAD
+          git diff --stat HEAD^ HEAD
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          for fmt in ('fasta','fastq'):
+              path=f'src/{fmt}/record.jl'
+              s=subprocess.check_output(['git','show','HEAD^:'+path],text=True)
+              start=s.index('function Record(',s.index('function Base.parse('))
+              code=s[start:s.index('\nend',start)+4]
+              assert 'take!(buf)' in code
+              Path(fmt+'.jl').write_text(code.replace('function Record(', 'function build(',1))
+              print(code)
+          PY
+          julia --project -e 'using Pkg; Pkg.instantiate(); Pkg.status()'
+      - name: Check parser results and benchmark alternating batches
+        run: |
+          cat > compare.jl <<'JL'
+          using FASTX, Test, Statistics, Random
+          println("ENV ", VERSION, " ", Sys.CPU_NAME, " ", pathof(FASTX))
+          @assert realpath(pathof(FASTX)) == realpath("src/FASTX.jl")
+          module BeforeA
+              using FASTX.FASTA: Record
+              include("fasta.jl")
+          end
+          module BeforeQ
+              using FASTX.FASTQ: Record
+              include("fastq.jl")
+          end
+          function snapshot(f, args)
+              try
+                  r = f(args...)
+                  return (:ok, String(identifier(r)), String(description(r)), sequence(String, r),
+                          r isa FASTQRecord ? String(quality(r)) : "", sprint(print, r))
+              catch err
+                  return (:error, typeof(err), sprint(showerror,err))
+              end
+          end
+          function verify()
+              rng=MersenneTwister(11)
+              na=nq=ok_a=ok_q=0
+              for d in ("id", "id description α", "", " x", "A\r\nG", "a\tb", "header ", "a\n>a", "αβ", ">", "x\0"), s in ("","A","acgTN", "AC\nGT","AC\r\nGT","G\r","A>A", ">A\n", "a b","A\n+\n!", "AC\0", "α", "!",repeat("A",8192))
+                  for g in (identity,x->SubString("p"*x,2),Test.GenericString)
+                      a=(g(d),g(s))
+                      orig=snapshot(BeforeA.build,a)
+                      @assert isequal(orig,snapshot(FASTARecord,a)) (a,orig)
+                      na+=1
+                      ok_a+=orig[1]==:ok
+                      for q in (repeat("I",ncodeunits(s)), "","!", "!!\n",repeat(" ",ncodeunits(s)))
+                          b=(a...,g(q))
+                          orig=snapshot(BeforeQ.build,b)
+                          @assert isequal(orig,snapshot(FASTQRecord,b)) (b,orig)
+                          nq+=1
+                          ok_q+=orig[1]==:ok
+                      end
+                  end
+              end
+              @assert ok_a>50 && ok_q>30
+              println("PARITY total/success FASTA ",(na,ok_a)," FASTQ ",(nq,ok_q))
+          end
+          function batch(f::F,args::T,n) where {F,T}
+              total=0
+              for _ in 1:n
+                  total+=seqsize(f(args...))
+              end
+              return total
+          end
+          function bench(label,before::F,after::G,args::T,n) where {F,G,T}
+              @assert snapshot(before,args)==snapshot(after,args)
+              @assert snapshot(after,args)[1]==:ok
+              @assert batch(before,args,n)==batch(after,args,n)
+              a=Float64[]; b=Float64[]
+              for i in 1:12
+                  GC.gc()
+                  if isodd(i)
+                      push!(a, @elapsed batch(before,args,n))
+                      push!(b, @elapsed batch(after,args,n))
+                  else
+                      push!(b, @elapsed batch(after,args,n))
+                      push!(a, @elapsed batch(before,args,n))
+                  end
+              end
+              aa=(@allocated batch(before,args,n))/n
+              ab=(@allocated batch(after,args,n))/n
+              println("RESULT ",label," n=",n," ns ",round.(Int,(median(a)*1e9/n,median(b)*1e9/n))," B ",(aa,ab)," speedup ",round(median(a)/median(b),digits=3)," wins ",sum(b.<a))
+          end
+          verify()
+          for len in (25,150,1000,10000,100000)
+              seq=repeat("ACGTN",len÷5)
+              hdr="read001 extra description"
+              qual=repeat("I",len)
+              n=min(20000,max(50,2000000÷len))
+              bench("FASTA-$len",BeforeA.build,FASTARecord,(hdr,seq),n)
+              bench("FASTQ-$len",BeforeQ.build,FASTQRecord,(hdr,seq,qual),n)
+          end
+          JL
+          julia --project --startup-file=no compare.jl
+      - name: Run package tests including BioSequences extension
+        if: always()
+        run: julia --project -e 'using Pkg; Pkg.test()'
