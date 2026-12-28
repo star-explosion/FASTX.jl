@@ -107,12 +107,8 @@ end
 Create a FASTA record object from `description` and `sequence`.
 """
 function Record(description::AbstractString, sequence::AbstractString)
-    buf = IOBuffer()
-    print(buf, '>', description, '\n')
-    # If the sequence is empty, we need to print a newline in order to not
-    # have the FASTA file truncated, thus invalid
-    print(buf, isempty(sequence) ? '\n' : sequence)
-    return parse(Record, take!(buf))
+    # Keep an empty sequence line for records with no bases.
+    return parse(Record, string(">", description, "\n", isempty(sequence) ? "\n" : sequence))
 end
 
 function Base.:(==)(record1::Record, record2::Record)

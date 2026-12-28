@@ -67,6 +67,9 @@ end
 end
 
 @testset "Construction edge cases" begin
+    @test Record("empty", "") == parse(Record, ">empty\n\n")
+    @test Record(SubString("xid α", 2), "AC\nGT") == parse(Record, ">id α\nACGT")
+
     # Minimal sequence
     record = parse(Record, ">\n")
     @test "" == identifier(record) == description(record) == sequence(String, record)
