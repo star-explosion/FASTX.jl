@@ -107,7 +107,7 @@ end
 Create a FASTA record object from `description` and `sequence`.
 """
 function Record(description::AbstractString, sequence::AbstractString)
-    buf = IOBuffer()
+    buf = IOBuffer(sizehint=ncodeunits(description) + max(1, ncodeunits(sequence)) + 2)
     print(buf, '>', description, '\n')
     # If the sequence is empty, we need to print a newline in order to not
     # have the FASTA file truncated, thus invalid

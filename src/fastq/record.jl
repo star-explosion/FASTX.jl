@@ -158,7 +158,7 @@ function Record(
     if seqsize != ncodeunits(quality)
         throw(ArgumentError("Byte length of sequence doesn't match codeunits of quality"))
     end
-    buf = IOBuffer()
+    buf = IOBuffer(sizehint=ncodeunits(description) + 2 * seqsize + 5)
     print(buf,
         '@', description, '\n',
         sequence, "\n+\n",

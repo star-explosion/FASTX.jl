@@ -49,7 +49,7 @@ function Base.copyto!(dest::LongSequence, doff, src::Record, soff, N)
 end
 
 function FASTARecord(description::AbstractString, sequence::BioSequence)
-    buf = IOBuffer()
+    buf = IOBuffer(sizehint=ncodeunits(description) + max(1, length(sequence)) + 2)
     print(buf, '>', description, '\n')
     # If the sequence is empty, we need to print a newline in order to not
     # have the FASTA file truncated, thus invalid
@@ -62,10 +62,11 @@ function FASTQRecord(
     sequence::BioSequence,
     quality::AbstractString
 )
-    if length(sequence) != ncodeunits(quality)
+    seqsize = length(sequence)
+    if seqsize != ncodeunits(quality)
         throw(ArgumentError("Byte length of sequence doesn't match codeunits of quality"))
     end
-    buf = IOBuffer()
+    buf = IOBuffer(sizehint=ncodeunits(description) + 2 * seqsize + 5)
     print(buf,
         '@', description, '\n',
         sequence, "\n+\n",

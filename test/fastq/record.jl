@@ -44,6 +44,10 @@ end
     @test sequence(record) == "AAGG"
     @test quality(record) == "jjll"
 
+    test_is_equal(Record("some header", SubString("XAAGGY", 2, 5), "jjll"), record)
+    @test_throws ArgumentError Record("some header", "AAGG", "jj")
+    @test_throws ArgumentError Record("some header", dna"AAGG", "jj")
+
     # Construct from two strings and quality
     record3 = Record("some header", "AAGG", [Int8(i)-OFFSET for i in "jjll"])
     test_is_equal(record, record3)
