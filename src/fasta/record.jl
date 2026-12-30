@@ -82,14 +82,12 @@ function Base.parse(::Type{Record}, data::AbstractVector{UInt8})
     isempty(data) && throw(ArgumentError("Cannot parse empty string as FASTA record"))
 
     record = unsafe_new_record(Vector{UInt8}(undef, sizeof(data)), Int32(0), Int32(0), 0)
-    stream = NoopStream(IOBuffer(data), bufsize=sizeof(data))
-    cs, _, found = readrecord!(stream, record, (1, 1))
-    
+    cs, p, found = parse_record!(record, data)
+
     # If found is not set, then the data terminated early
     found || throw(ArgumentError("Incomplete FASTA record"))
 
     # In this case, the machine ran out of data exactly after one record
-    p = stream.state.buffer1.bufferpos
     p > sizeof(data) && iszero(cs) && return record
 
     # Else, we check all trailing data to see it contains only \r\n

@@ -120,6 +120,8 @@ Automa.generate_reader(
     returncode = returncode
 ) |> eval
 
+include("../parse_record.jl")
+
 validator_actions = Dict(
     :mark => :(@mark),
     :countline => :(linenum += 1),

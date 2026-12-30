@@ -66,6 +66,16 @@ end
     test_is_equal(record, record3)
 end
 
+@testset "Parsing a byte vector" begin
+    text = ">A description\r\nAC\r\nGT"
+    data = collect(codeunits(text))
+    record = parse(Record, data)
+    @test data == codeunits(text)
+    fill!(data, 0x00)
+    @test record == parse(Record, text)
+    @test_throws ArgumentError parse(Record, collect(codeunits(text * "\n" * text)))
+end
+
 @testset "Construction edge cases" begin
     # Minimal sequence
     record = parse(Record, ">\n")

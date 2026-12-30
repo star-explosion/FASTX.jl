@@ -67,6 +67,16 @@ end
     test_is_equal(record6, record)
 end
 
+@testset "Parsing a byte vector" begin
+    text = "@A description\r\nACGT\r\n+A description\r\n!~IJ"
+    data = collect(codeunits(text))
+    record = parse(Record, data)
+    @test data == codeunits(text)
+    fill!(data, 0x00)
+    @test record == parse(Record, text)
+    @test_throws ArgumentError parse(Record, collect(codeunits(text * "\n" * text)))
+end
+
 @testset "Construction edge cases" begin
     # Can construct good examples
     strings = TEST_RECORD_STRINGS[1:6]

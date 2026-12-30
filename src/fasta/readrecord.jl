@@ -108,6 +108,8 @@ Automa.generate_reader(
     returncode = returncode
 ) |> eval
 
+include("../parse_record.jl")
+
 validator_actions = Dict(k => quote nothing end for k in keys(actions))
 validator_actions[:countline] = :(linenum += 1)
 
