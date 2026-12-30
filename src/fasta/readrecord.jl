@@ -108,6 +108,17 @@ Automa.generate_reader(
     returncode = returncode
 ) |> eval
 
+# Use the same machine and actions for one complete record already in memory.
+@eval function parse_record!(record::Record, data::Vector{UInt8})
+    $(CONTEXT.vars.buffer) = TranscodingStreams.Buffer(data)
+    $(Automa.generate_init_code(CONTEXT, machine))
+    state = (1, 1)
+    $(initcode)
+    $(Automa.generate_exec_code(CONTEXT, machine, actions))
+    cs < 0 && throw_parser_error(data, p, linenum)
+    return cs, p, found
+end
+
 validator_actions = Dict(k => quote nothing end for k in keys(actions))
 validator_actions[:countline] = :(linenum += 1)
 
